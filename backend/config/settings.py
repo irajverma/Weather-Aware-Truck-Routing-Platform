@@ -164,6 +164,11 @@ OSRM_BASE_URL = os.getenv('OSRM_BASE_URL', 'https://router.project-osrm.org').rs
 PHOTON_BASE_URL = os.getenv('PHOTON_BASE_URL', 'https://photon.komoot.io/api').rstrip('/')
 NOMINATIM_BASE_URL = os.getenv('NOMINATIM_BASE_URL', 'https://nominatim.openstreetmap.org').rstrip('/')
 OPEN_METEO_BASE_URL = os.getenv('OPEN_METEO_BASE_URL', 'https://api.open-meteo.com/v1').rstrip('/')
+OPENWEATHER_API_KEY = os.getenv('OPENWEATHER_API_KEY', '').strip()
+OPENWEATHER_BASE_URL = os.getenv(
+    'OPENWEATHER_BASE_URL',
+    'https://api.openweathermap.org/data/3.0',
+).rstrip('/')
 EXTERNAL_API_TIMEOUT_SECONDS = float(os.getenv('EXTERNAL_API_TIMEOUT_SECONDS', '15'))
 GEOCODING_USER_AGENT = os.getenv('GEOCODING_USER_AGENT', 'WeatherAwareTruckRouting/1.0')
 WEATHER_CACHE_TTL_SECONDS = int(os.getenv('WEATHER_CACHE_TTL_SECONDS', '3600'))

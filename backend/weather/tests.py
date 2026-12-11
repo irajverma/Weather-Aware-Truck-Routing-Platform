@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from django.core.cache import cache
 from django.db import OperationalError
-from django.test import TestCase
+from django.test import TestCase, override_settings
 import requests
 from rest_framework.test import APIClient
 
@@ -245,3 +245,128 @@ class WeatherConversionAndForecastTests(TestCase):
         self.assertIn('provider=open-meteo', log_line)
         self.assertIn('status=502', log_line)
         self.assertIn('path=/api/weather/forecast/', log_line)
+
+
+class OpenWeatherFallbackTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    @override_settings(OPENWEATHER_API_KEY='test-ow-secret-key')
+    @patch('requests.get')
+    def test_falls_back_to_openweather_on_open_meteo_429_and_caches_result(self, mock_get):
+        dt_08 = int(datetime(2026, 12, 12, 8, 0, tzinfo=timezone.utc).timestamp())
+        dt_09 = int(datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc).timestamp())
+
+        def dispatch(url, params=None, headers=None, timeout=None):
+            if 'open-meteo.com' in url:
+                err_resp = Mock()
+                err_resp.status_code = 429
+                err_resp.text = '{"error":true,"reason":"Daily API request limit exceeded."}'
+                err_resp.raise_for_status.side_effect = requests.HTTPError(
+                    '429 Client Error', response=err_resp
+                )
+                return err_resp
+
+            resp = Mock()
+            resp.raise_for_status = Mock()
+            resp.json.return_value = {
+                'lat': 41.8,
+                'lon': -87.6,
+                'hourly': [
+                    {
+                        'dt': dt_08,
+                        'wind_speed': 10.0,  # 22.37 mph
+                        'pop': 0.8,
+                        'rain': {'1h': 12.7},  # 0.50 in/hr -> high
+                        'snow': {'1h': 25.4},  # 1.00 in/hr -> moderate
+                    },
+                    {
+                        'dt': dt_09,
+                        'wind_speed': 5.0,
+                        'pop': 0,  # explicitly dry hour -> 0.0
+                    },
+                ],
+            }
+            return resp
+
+        mock_get.side_effect = dispatch
+
+        with self.assertLogs('weather.services.forecast', level='INFO') as cm:
+            forecasts = get_forecasts_for_coordinates([(41.82, -87.63)])
+
+        series = forecasts[(41.8, -87.6)]
+        self.assertEqual(series.provider, 'openweather')
+        sample = match_weather_at_time(
+            series, datetime(2026, 12, 12, 8, 0, tzinfo=timezone.utc)
+        )
+        self.assertEqual(sample.data_source, 'openweather')
+        self.assertAlmostEqual(sample.wind_speed_mph, 22.37, places=2)
+        self.assertAlmostEqual(sample.rain_in_hr, 0.5, places=4)
+        self.assertAlmostEqual(sample.snow_in_hr, 1.0, places=4)
+        self.assertEqual(sample.weather_status, 'complete')
+        self.assertIn('providers=openweather', '\n'.join(cm.output))
+
+        # Second call reuses cached OpenWeather series (Open-Meteo fails once, OpenWeather not called again)
+        calls_before = mock_get.call_count
+        forecasts_2 = get_forecasts_for_coordinates([(41.82, -87.63)])
+        self.assertEqual(forecasts_2[(41.8, -87.6)].provider, 'openweather')
+        self.assertEqual(mock_get.call_count, calls_before + 1)  # only Open-Meteo attempted, OW from cache
+
+    @override_settings(OPENWEATHER_API_KEY='test-ow-secret-key')
+    @patch('requests.get')
+    def test_openweather_does_not_fabricate_1h_from_3h_and_never_classifies_missing_as_low(self, mock_get):
+        dt_08 = int(datetime(2026, 12, 12, 8, 0, tzinfo=timezone.utc).timestamp())
+
+        def dispatch(url, params=None, headers=None, timeout=None):
+            if 'open-meteo.com' in url:
+                raise requests.ConnectionError('Open-Meteo unreachable')
+            resp = Mock()
+            resp.raise_for_status = Mock()
+            resp.json.return_value = {
+                'lat': 41.8,
+                'lon': -87.6,
+                'hourly': [
+                    {
+                        'dt': dt_08,
+                        'wind_speed': 3.0,
+                        'pop': 0.5,
+                        'rain': {'3h': 15.0},  # 3h must NOT be divided into 1h
+                    }
+                ],
+            }
+            return resp
+
+        mock_get.side_effect = dispatch
+        forecasts = get_forecasts_for_coordinates([(41.8, -87.6)])
+        sample = match_weather_at_time(
+            forecasts[(41.8, -87.6)], datetime(2026, 12, 12, 8, 0, tzinfo=timezone.utc)
+        )
+        self.assertIsNone(sample.rain_in_hr)
+        self.assertIsNone(sample.snow_in_hr)
+        self.assertEqual(sample.weather_status, 'partial')
+        risk_eval = evaluate_checkpoint_risk(sample, load_weight_lbs=20000.0)
+        self.assertEqual(risk_eval.final_risk, 'unavailable')
+        self.assertNotEqual(risk_eval.final_risk, 'low')
+
+    @override_settings(OPENWEATHER_API_KEY='super-secret-ow-key-never-log')
+    @patch('requests.get')
+    def test_openweather_429_and_incomplete_response_raise_without_leaking_api_key(self, mock_get):
+        def dispatch(url, params=None, headers=None, timeout=None):
+            if 'open-meteo.com' in url:
+                raise requests.Timeout('Open-Meteo timeout')
+            err_resp = Mock()
+            err_resp.status_code = 429
+            err_resp.raise_for_status.side_effect = requests.HTTPError(
+                '429 Client Error', response=err_resp
+            )
+            return err_resp
+
+        mock_get.side_effect = dispatch
+
+        with self.assertLogs('weather.services.openweather_provider', level='ERROR') as cm:
+            api_resp = self.client.get('/api/weather/forecast/', {'lat': '41.8', 'lon': '-87.6'})
+
+        self.assertEqual(api_resp.status_code, 429)
+        self.assertEqual(api_resp.json()['error']['provider'], 'openweather')
+        self.assertNotIn('super-secret-ow-key-never-log', '\n'.join(cm.output))

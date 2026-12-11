@@ -11,6 +11,8 @@ from django.core.cache import cache
 from django.db import DatabaseError
 
 from common.constants import OPEN_METEO_FORECAST_DAYS
+from common.exceptions import ServiceUnavailableError
+from weather.services.openweather_provider import fetch_openweather_for_coordinates
 from weather.services.weather_provider import (
     CoordinateForecastSeries,
     HourlyWeatherPoint,
@@ -114,7 +116,7 @@ def get_forecasts_for_coordinates(
     coordinates: list[tuple[float, float]],
     target_end_dt: Optional[datetime] = None,
 ) -> dict[tuple[float, float], CoordinateForecastSeries]:
-    """Retrieve cached or freshly batched Open-Meteo forecasts keyed by UTC date, horizon, and 0.1 deg grid."""
+    """Retrieve cached or freshly fetched forecasts (Open-Meteo primary, OpenWeather fallback)."""
     snapped_unique = list(dict.fromkeys(coord_cache_key(lat, lon) for lat, lon in coordinates))
     utc_date = datetime.now(timezone.utc).strftime('%Y-%m-%d')
     forecast_days = compute_required_forecast_days(target_end_dt)
@@ -134,11 +136,43 @@ def get_forecasts_for_coordinates(
             missing_coords.append(key_coord)
 
     if missing_coords:
-        fetched = fetch_open_meteo_batch(missing_coords, forecast_days=forecast_days)
-        for key_coord, series in zip(missing_coords, fetched):
-            c_key = f'weather:openmeteo:{utc_date}:d{forecast_days}:{key_coord[0]:.1f}:{key_coord[1]:.1f}'
-            _safe_cache_set(c_key, _serialize_series(series), timeout=settings.WEATHER_CACHE_TTL_SECONDS)
-            result[key_coord] = series
+        try:
+            fetched = fetch_open_meteo_batch(missing_coords, forecast_days=forecast_days)
+            for key_coord, series in zip(missing_coords, fetched):
+                c_key = f'weather:openmeteo:{utc_date}:d{forecast_days}:{key_coord[0]:.1f}:{key_coord[1]:.1f}'
+                _safe_cache_set(c_key, _serialize_series(series), timeout=settings.WEATHER_CACHE_TTL_SECONDS)
+                result[key_coord] = series
+        except ServiceUnavailableError as primary_exc:
+            if not getattr(settings, 'OPENWEATHER_API_KEY', '').strip():
+                raise
+            logger.warning(
+                'Primary weather provider (%s) failed (%s, status=%s); falling back to openweather.',
+                primary_exc.provider,
+                primary_exc.code,
+                primary_exc.status_code,
+            )
+            ow_missing: list[tuple[float, float]] = []
+            for key_coord in missing_coords:
+                ow_key = f'weather:openweather:{utc_date}:h48:{key_coord[0]:.1f}:{key_coord[1]:.1f}'
+                ow_cached = _safe_cache_get(ow_key)
+                if ow_cached is not None:
+                    result[key_coord] = _deserialize_series(ow_cached)
+                else:
+                    ow_missing.append(key_coord)
+            if ow_missing:
+                ow_fetched = fetch_openweather_for_coordinates(ow_missing)
+                for key_coord, series in zip(ow_missing, ow_fetched):
+                    ow_key = f'weather:openweather:{utc_date}:h48:{key_coord[0]:.1f}:{key_coord[1]:.1f}'
+                    _safe_cache_set(ow_key, _serialize_series(series), timeout=settings.WEATHER_CACHE_TTL_SECONDS)
+                    result[key_coord] = series
+
+    if result:
+        providers_used = sorted({s.provider for s in result.values()})
+        logger.info(
+            'Weather forecasts supplied | providers=%s | grid_coords=%s',
+            ','.join(providers_used),
+            len(result),
+        )
 
     return result
 
@@ -217,4 +251,5 @@ def match_weather_at_time(
         weather_status=status,
         missing_fields=missing_fields,
         forecast_time=rounded.isoformat(),
+        data_source=series.provider,
     )

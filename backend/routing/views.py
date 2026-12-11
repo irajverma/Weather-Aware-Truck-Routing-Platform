@@ -156,6 +156,9 @@ class RouteAnalyzeView(APIView):
                 'One or more routes contain incomplete or out-of-horizon weather checkpoints; confidence is reduced.'
             )
 
+        providers_used = sorted({s.provider for s in forecasts_by_coord.values()})
+        weather_provider_label = ' + '.join(providers_used) if providers_used else 'open-meteo'
+
         return Response(
             {
                 'request': {
@@ -172,7 +175,7 @@ class RouteAnalyzeView(APIView):
                     'alternative_routes_note': routing_result.alternative_routes_note,
                 },
                 'weather_metadata': {
-                    'provider': 'open-meteo',
+                    'provider': weather_provider_label,
                     'forecast_horizon_end_iso': earliest_end.isoformat() if earliest_end else None,
                     'slider_max_hours': MAX_FORECAST_SLIDER_HOURS,
                     'departure_within_horizon': departure_within_horizon,
