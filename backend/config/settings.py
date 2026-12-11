@@ -2,8 +2,10 @@
 
 import os
 from pathlib import Path
+import sys
 
 import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -12,18 +14,31 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR.parent / '.env')
 load_dotenv(BASE_DIR / '.env')
 
-SECRET_KEY = os.getenv(
-    'DJANGO_SECRET_KEY',
-    'django-insecure-dev-only-key-change-in-production',
-)
+DEBUG = os.getenv('DJANGO_DEBUG', 'False').lower() in {'1', 'true', 'yes'}
 
-DEBUG = os.getenv('DJANGO_DEBUG', 'True').lower() in {'1', 'true', 'yes'}
+_IS_TEST_OR_COLLECTSTATIC = any(cmd in sys.argv for cmd in ('test', 'collectstatic'))
+_RAW_SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', '').strip()
+if _RAW_SECRET_KEY:
+    SECRET_KEY = _RAW_SECRET_KEY
+elif DEBUG or _IS_TEST_OR_COLLECTSTATIC:
+    SECRET_KEY = 'django-insecure-dev-only-key-change-in-production'
+else:
+    raise ImproperlyConfigured(
+        'DJANGO_SECRET_KEY environment variable must be set when DEBUG is False.'
+    )
 
-ALLOWED_HOSTS = [
+RENDER_EXTERNAL_HOSTNAME = os.getenv('RENDER_EXTERNAL_HOSTNAME', '').strip()
+_ENV_ALLOWED_HOSTS = [
     h.strip()
-    for h in os.getenv('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
-    if h.strip()
+    for h in os.getenv(
+        'DJANGO_ALLOWED_HOSTS',
+        'localhost,127.0.0.1,weather-aware-truck-routing-platform.onrender.com',
+    ).split(',')
+    if h.strip() and h.strip() != '*'
 ]
+if RENDER_EXTERNAL_HOSTNAME and RENDER_EXTERNAL_HOSTNAME not in _ENV_ALLOWED_HOSTS:
+    _ENV_ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
+ALLOWED_HOSTS = list(dict.fromkeys(_ENV_ALLOWED_HOSTS))
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -92,14 +107,29 @@ CACHES = {
     }
 }
 
-CORS_ALLOWED_ORIGINS = [
+_DEFAULT_DEV_ORIGINS = [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+]
+_ENV_CORS_ORIGINS = [
     origin.strip()
-    for origin in os.getenv(
-        'CORS_ALLOWED_ORIGINS',
-        'http://localhost:5173,http://127.0.0.1:5173',
-    ).split(',')
+    for origin in os.getenv('CORS_ALLOWED_ORIGINS', '').split(',')
+    if origin.strip() and origin.strip() != '*'
+]
+CORS_ALLOWED_ORIGINS = list(dict.fromkeys([*_ENV_CORS_ORIGINS, *_DEFAULT_DEV_ORIGINS]))
+
+_ENV_CSRF_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',')
     if origin.strip()
 ]
+_DEFAULT_CSRF_ORIGINS = [
+    'https://weather-aware-truck-routing-platform.onrender.com',
+    *_DEFAULT_DEV_ORIGINS,
+]
+if RENDER_EXTERNAL_HOSTNAME:
+    _DEFAULT_CSRF_ORIGINS.append(f'https://{RENDER_EXTERNAL_HOSTNAME}')
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([*_ENV_CSRF_ORIGINS, *_DEFAULT_CSRF_ORIGINS]))
 
 REST_FRAMEWORK = {
     'DEFAULT_RENDERER_CLASSES': [
@@ -116,8 +146,8 @@ USE_TZ = True
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
-if not DEBUG:
-    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+USE_X_FORWARDED_HOST = True
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
