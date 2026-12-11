@@ -202,3 +202,27 @@ class RouteMetricsAndRecommendationTests(TestCase):
         self.assertIsNone(overall['recommended_route_id'])
         self.assertTrue(all(rt['recommendation_status'] == 'not_suitable_no_travel' for rt in ranked))
         self.assertTrue(all(not rt['is_recommended'] for rt in ranked))
+
+    def test_fewer_high_miles_beats_fewer_moderate_miles_and_incomplete_weather_does_not_win(self):
+        # Fewer High-risk miles (10 vs 20) wins even with more Moderate miles (40 vs 0)
+        fewer_high_more_mod = self._build_route(
+            'A', 3600.0, [(10.0, _sample(rain=0.40)), (40.0, _sample(wind=28.0))]
+        )
+        more_high_less_mod = self._build_route(
+            'B', 3600.0, [(20.0, _sample(rain=0.40)), (30.0, _sample(wind=10.0))]
+        )
+        ranked, _ = rank_and_recommend_routes([more_high_less_mod, fewer_high_more_mod])
+        self.assertEqual(ranked[0]['route_id'], 'A')
+
+        # Incomplete weather (50% missing snowfall) must not beat verified complete Moderate route
+        verified_mod = self._build_route('V', 3600.0, [(50.0, _sample(wind=28.0))])
+        incomplete_low = self._build_route(
+            'I',
+            3000.0,
+            [
+                (25.0, _sample(wind=10.0)),
+                (25.0, _sample(wind=10.0, rain=0.0, snow=None, status='partial', missing=['snowfall'])),
+            ],
+        )
+        ranked2, _ = rank_and_recommend_routes([incomplete_low, verified_mod])
+        self.assertEqual(ranked2[0]['route_id'], 'V')

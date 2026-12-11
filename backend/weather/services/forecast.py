@@ -78,13 +78,14 @@ def _deserialize_series(data: dict) -> CoordinateForecastSeries:
 def get_forecasts_for_coordinates(
     coordinates: list[tuple[float, float]],
 ) -> dict[tuple[float, float], CoordinateForecastSeries]:
-    """Retrieve cached or freshly batched Open-Meteo forecasts keyed by snapped (lat, lon)."""
+    """Retrieve cached or freshly batched Open-Meteo forecasts keyed by UTC date + snapped (lat, lon)."""
     snapped_unique = list(dict.fromkeys(coord_cache_key(lat, lon) for lat, lon in coordinates))
+    utc_date = datetime.now(timezone.utc).strftime('%Y-%m-%d')
     result: dict[tuple[float, float], CoordinateForecastSeries] = {}
     missing_coords: list[tuple[float, float]] = []
 
     for key_coord in snapped_unique:
-        c_key = f'weather:openmeteo:{key_coord[0]:.2f}:{key_coord[1]:.2f}'
+        c_key = f'weather:openmeteo:{utc_date}:{key_coord[0]:.2f}:{key_coord[1]:.2f}'
         cached = cache.get(c_key)
         if cached is not None:
             result[key_coord] = _deserialize_series(cached)
@@ -94,7 +95,7 @@ def get_forecasts_for_coordinates(
     if missing_coords:
         fetched = fetch_open_meteo_batch(missing_coords)
         for key_coord, series in zip(missing_coords, fetched):
-            c_key = f'weather:openmeteo:{key_coord[0]:.2f}:{key_coord[1]:.2f}'
+            c_key = f'weather:openmeteo:{utc_date}:{key_coord[0]:.2f}:{key_coord[1]:.2f}'
             cache.set(c_key, _serialize_series(series), timeout=settings.WEATHER_CACHE_TTL_SECONDS)
             result[key_coord] = series
 

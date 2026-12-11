@@ -13,6 +13,7 @@ def _ranking_key(route: dict[str, Any]) -> tuple:
         dist['no_travel_miles'],
         dist['severe_miles'],
         dist['high_miles'],
+        1 if route['reduced_confidence'] else 0,
         avg_key,
         route['duration_seconds'],
     )
