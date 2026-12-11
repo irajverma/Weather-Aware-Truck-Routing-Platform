@@ -1,0 +1,118 @@
+"""Unit and API tests for weather unit conversions, caching, horizon, and batching."""
+
+from datetime import datetime, timezone
+from unittest.mock import Mock, patch
+
+from django.core.cache import cache
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from weather.services.forecast import get_forecasts_for_coordinates, match_weather_at_time
+from weather.services.weather_provider import (
+    convert_precip_to_in_hr,
+    convert_wind_to_mph,
+    fetch_open_meteo_batch,
+)
+
+
+def _mock_open_meteo_item(lat: float, lon: float, include_null_snow: bool = False) -> dict:
+    return {
+        'latitude': lat,
+        'longitude': lon,
+        'hourly_units': {
+            'time': 'iso8601',
+            'wind_speed_10m': 'km/h',
+            'rain': 'mm',
+            'snowfall': 'cm',
+        },
+        'hourly': {
+            'time': ['2026-12-12T08:00', '2026-12-12T09:00', '2026-12-12T10:00'],
+            'wind_speed_10m': [40.2336, 56.327, 88.5139],  # ~25, 35, 55 mph
+            'rain': [0.0, 6.35, 25.4],  # 0.0, 0.25, 1.00 in/hr
+            'snowfall': [0.0, None if include_null_snow else 2.54, 5.08],  # 0.0, None/1.0, 2.0 in/hr
+        },
+    }
+
+
+class WeatherConversionAndForecastTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    def test_unit_conversions_accuracy(self):
+        self.assertAlmostEqual(convert_wind_to_mph(100.0, 'km/h'), 62.14, places=2)
+        self.assertAlmostEqual(convert_precip_to_in_hr(25.4, 'mm'), 1.0, places=4)
+        self.assertAlmostEqual(convert_precip_to_in_hr(2.54, 'cm'), 1.0, places=4)
+        self.assertIsNone(convert_wind_to_mph(None, 'km/h'))
+        self.assertIsNone(convert_precip_to_in_hr(None, 'mm'))
+
+    @patch('weather.services.weather_provider.requests.get')
+    def test_batching_and_caching_reduce_upstream_calls(self, mock_get):
+        coords = [(41.0 + i * 0.05, -88.0) for i in range(45)]  # 45 coords -> 2 chunks (40 + 5)
+
+        def side_effect(url, params=None, headers=None, timeout=None):
+            lats = [float(x) for x in params['latitude'].split(',')]
+            lons = [float(x) for x in params['longitude'].split(',')]
+            resp = Mock()
+            resp.raise_for_status = Mock()
+            resp.json.return_value = [
+                _mock_open_meteo_item(la, lo) for la, lo in zip(lats, lons)
+            ]
+            return resp
+
+        mock_get.side_effect = side_effect
+
+        first = get_forecasts_for_coordinates(coords)
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertEqual(len(first), 45)
+
+        # Second call with same coordinates must hit Django cache completely
+        second = get_forecasts_for_coordinates(coords)
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertEqual(len(second), 45)
+
+    @patch('weather.services.weather_provider.requests.get')
+    def test_missing_snowfall_is_not_assumed_zero_and_horizon_respected(self, mock_get):
+        resp = Mock()
+        resp.raise_for_status = Mock()
+        resp.json.return_value = _mock_open_meteo_item(41.88, -87.63, include_null_snow=True)
+        mock_get.return_value = resp
+
+        series = fetch_open_meteo_batch([(41.88, -87.63)])[0]
+
+        # 09:20 rounds to 09:00 where snowfall is None -> partial status
+        sample_partial = match_weather_at_time(
+            series, datetime(2026, 12, 12, 9, 20, tzinfo=timezone.utc)
+        )
+        self.assertEqual(sample_partial.weather_status, 'partial')
+        self.assertIsNone(sample_partial.snow_in_hr)
+        self.assertEqual(sample_partial.missing_fields, ['snowfall'])
+        self.assertAlmostEqual(sample_partial.wind_speed_mph, 35.0, delta=0.1)
+        self.assertAlmostEqual(sample_partial.rain_in_hr, 0.25, places=4)
+
+        # Out-of-horizon timestamp -> unavailable
+        sample_oob = match_weather_at_time(
+            series, datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        )
+        self.assertEqual(sample_oob.weather_status, 'unavailable')
+        self.assertIsNone(sample_oob.wind_speed_mph)
+        self.assertIsNone(sample_oob.rain_in_hr)
+        self.assertIsNone(sample_oob.snow_in_hr)
+
+    @patch('weather.services.weather_provider.requests.get')
+    def test_weather_forecast_endpoint(self, mock_get):
+        resp = Mock()
+        resp.raise_for_status = Mock()
+        resp.json.return_value = _mock_open_meteo_item(41.88, -87.63)
+        mock_get.return_value = resp
+
+        api_resp = self.client.get(
+            '/api/weather/forecast/',
+            {'lat': '41.88', 'lon': '-87.63', 'timestamp': '2026-12-12T10:00:00Z'},
+        )
+        self.assertEqual(api_resp.status_code, 200)
+        loc = api_resp.json()['locations'][0]
+        self.assertEqual(loc['weather']['weather_status'], 'complete')
+        self.assertAlmostEqual(loc['weather']['wind_speed_mph'], 55.0, delta=0.1)
+        self.assertAlmostEqual(loc['weather']['rain_in_hr'], 1.0, places=4)
+        self.assertAlmostEqual(loc['weather']['snow_in_hr'], 2.0, places=4)
