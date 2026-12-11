@@ -1,6 +1,7 @@
 """Routing API views (geocoding autocomplete and complete route weather risk analysis)."""
 
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from rest_framework import status
 from rest_framework.response import Response
@@ -11,6 +12,7 @@ from risk.engine import evaluate_route_risk
 from risk.recommendation import rank_and_recommend_routes
 from routing.serializers import RouteAnalyzeSerializer
 from routing.services.checkpoints import CheckpointPoint, generate_checkpoints
+from routing.services.demo import build_demo_analysis
 from routing.services.geocoding import geocode_search, resolve_location
 from routing.services.routing_provider import fetch_alternative_routes
 from weather.services.forecast import (
@@ -185,3 +187,40 @@ class RouteAnalyzeView(APIView):
                 'routes': ranked_routes,
             }
         )
+
+
+class DemoRouteAnalyzeView(APIView):
+    """POST /api/routes/demo/ — deterministic simulated Bhopal -> Kanpur demo."""
+
+    def post(self, request):
+        raw_date = request.data.get('departure_date')
+        raw_time = request.data.get('departure_time')
+        tz_name = request.data.get('departure_timezone', 'UTC')
+
+        try:
+            tz = ZoneInfo(str(tz_name))
+        except ZoneInfoNotFoundError:
+            tz = timezone.utc
+
+        if raw_date and raw_time:
+            try:
+                parsed_date = datetime.strptime(str(raw_date), '%Y-%m-%d').date()
+                parsed_time = datetime.strptime(str(raw_time)[:5], '%H:%M').time()
+                departure_dt_utc = datetime.combine(parsed_date, parsed_time, tzinfo=tz).astimezone(
+                    timezone.utc
+                )
+            except ValueError:
+                return Response(
+                    {
+                        'error': {
+                            'code': 'validation_error',
+                            'message': 'Invalid departure_date or departure_time.',
+                        }
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            now_local = datetime.now(tz).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+            departure_dt_utc = now_local.astimezone(timezone.utc)
+
+        return Response(build_demo_analysis(departure_dt_utc))

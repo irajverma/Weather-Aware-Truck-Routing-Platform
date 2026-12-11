@@ -1,11 +1,11 @@
-import { AlertCircle, CloudOff } from 'lucide-react'
+import { AlertCircle, CloudOff, FlaskConical } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { RoutePlannerForm } from '../components/forms/RoutePlannerForm'
 import { RouteMap } from '../components/map/RouteMap'
 import { CheckpointListPanel } from '../components/routes/CheckpointListPanel'
 import { RouteComparisonPanel } from '../components/routes/RouteComparisonPanel'
 import { WeatherTimelineSlider } from '../components/weather/WeatherTimelineSlider'
-import { analyzeRoutes, ApiError } from '../services/api'
+import { analyzeRoutes, ApiError, loadDemoRoutes } from '../services/api'
 import type { AnalyzeRoutesRequest, AnalyzeRoutesResponse, Checkpoint } from '../types/api'
 import type { HeatmapLayerMode } from '../utils/risk'
 
@@ -43,6 +43,36 @@ export function DashboardPage() {
     }
   }, [])
 
+  const handleLoadDemo = useCallback(
+    async (params: {
+      departure_date: string
+      departure_time: string
+      departure_timezone: string
+    }) => {
+      setIsSubmitting(true)
+      setErrorMessage(null)
+      try {
+        const result = await loadDemoRoutes(params)
+        setAnalysis(result)
+        const initialRouteId =
+          result.overall_recommendation.recommended_route_id ?? result.routes[0]?.route_id ?? ''
+        setSelectedRouteId(initialRouteId)
+        setSelectedCheckpointIndex(null)
+        setSliderMode('eta')
+        setOffsetHours(0)
+      } catch (err) {
+        if (err instanceof ApiError) {
+          setErrorMessage(err.message)
+        } else {
+          setErrorMessage('Unable to load demo scenario. Verify the backend is running.')
+        }
+      } finally {
+        setIsSubmitting(false)
+      }
+    },
+    [],
+  )
+
   const handleSelectRoute = useCallback((routeId: string) => {
     setSelectedRouteId(routeId)
     setSelectedCheckpointIndex(null)
@@ -59,7 +89,11 @@ export function DashboardPage() {
     <div className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
       <div className="grid gap-5 lg:grid-cols-[380px_minmax(0,1fr)]">
         <aside className="space-y-4">
-          <RoutePlannerForm isSubmitting={isSubmitting} onSubmit={handleAnalyze} />
+          <RoutePlannerForm
+            isSubmitting={isSubmitting}
+            onSubmit={handleAnalyze}
+            onLoadDemo={handleLoadDemo}
+          />
 
           {errorMessage && (
             <div
@@ -84,6 +118,21 @@ export function DashboardPage() {
         </aside>
 
         <section className="space-y-4">
+          {analysis?.is_demo && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-3 rounded-xl border-2 border-amber-400 bg-amber-50 px-4 py-2.5 text-xs text-amber-950"
+            >
+              <div className="flex items-center gap-2 font-bold tracking-wide uppercase">
+                <FlaskConical className="h-4 w-4 shrink-0 text-amber-700" />
+                <span>{analysis.demo_banner ?? 'DEMO DATA — SIMULATED WEATHER'}</span>
+              </div>
+              <span className="text-[11px] font-medium text-amber-900">
+                Illustrative scenario (Bhopal &rarr; Kanpur, 38,000 lb) &bull; Not live forecast data
+              </span>
+            </div>
+          )}
+
           {analysis && analysis.weather_metadata.notes.length > 0 && (
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
               <CloudOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />

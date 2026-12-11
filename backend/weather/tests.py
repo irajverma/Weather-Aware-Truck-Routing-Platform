@@ -370,3 +370,31 @@ class OpenWeatherFallbackTests(TestCase):
         self.assertEqual(api_resp.status_code, 429)
         self.assertEqual(api_resp.json()['error']['provider'], 'openweather')
         self.assertNotIn('super-secret-ow-key-never-log', '\n'.join(cm.output))
+
+    @override_settings(OPENWEATHER_API_KEY='super-secret-ow-key-never-log')
+    @patch('requests.get')
+    def test_openweather_401_logs_sanitized_body_without_leaking_key(self, mock_get):
+        def dispatch(url, params=None, headers=None, timeout=None):
+            if 'open-meteo.com' in url:
+                raise requests.Timeout('Open-Meteo timeout')
+            err_resp = Mock()
+            err_resp.status_code = 401
+            err_resp.text = '{"cod":401,"message":"Please note that using One Call 3.0 requires a separate subscription to the One Call by Call plan."}'
+            err_resp.raise_for_status.side_effect = requests.HTTPError(
+                f'401 Client Error for url: {url}?appid=super-secret-ow-key-never-log',
+                response=err_resp,
+            )
+            return err_resp
+
+        mock_get.side_effect = dispatch
+
+        with self.assertLogs('weather.services.openweather_provider', level='ERROR') as cm:
+            api_resp = self.client.get('/api/weather/forecast/', {'lat': '41.8', 'lon': '-87.6'})
+
+        self.assertEqual(api_resp.status_code, 502)
+        self.assertEqual(api_resp.json()['error']['provider'], 'openweather')
+        self.assertIn('One Call 3.0 subscription', api_resp.json()['error']['message'])
+        logs = '\n'.join(cm.output)
+        self.assertIn('upstream_status=401', logs)
+        self.assertIn('One Call by Call plan', logs)
+        self.assertNotIn('super-secret-ow-key-never-log', logs)

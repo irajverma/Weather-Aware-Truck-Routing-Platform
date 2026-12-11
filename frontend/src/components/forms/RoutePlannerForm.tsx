@@ -1,4 +1,4 @@
-import { Calendar, Clock, Loader2, Route, Weight } from 'lucide-react'
+import { Calendar, Clock, FlaskConical, Loader2, Route, Weight } from 'lucide-react'
 import { type FormEvent, useState } from 'react'
 import type {
   AnalyzeRoutesRequest,
@@ -10,6 +10,11 @@ import { LocationAutocomplete } from './LocationAutocomplete'
 interface RoutePlannerFormProps {
   isSubmitting: boolean
   onSubmit: (payload: AnalyzeRoutesRequest) => void
+  onLoadDemo?: (params: {
+    departure_date: string
+    departure_time: string
+    departure_timezone: string
+  }) => void
 }
 
 function defaultDepartureDate(): string {
@@ -29,7 +34,7 @@ function defaultDepartureTime(): string {
 const INTERVAL_OPTIONS: SamplingIntervalMiles[] = [10, 25, 50]
 const WEIGHT_PRESETS = [20000, 35000, 45000]
 
-export function RoutePlannerForm({ isSubmitting, onSubmit }: RoutePlannerFormProps) {
+export function RoutePlannerForm({ isSubmitting, onSubmit, onLoadDemo }: RoutePlannerFormProps) {
   const [origin, setOrigin] = useState('')
   const [destination, setDestination] = useState('')
   const [originCoords, setOriginCoords] = useState<GeocodeResult | null>(null)
@@ -264,6 +269,42 @@ export function RoutePlannerForm({ isSubmitting, onSubmit }: RoutePlannerFormPro
             </>
           )}
         </button>
+
+        {onLoadDemo && (
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={() => {
+              const timezoneName = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+              setOrigin('Bhopal, Madhya Pradesh, India')
+              setDestination('Kanpur, Uttar Pradesh, India')
+              setOriginCoords({
+                label: 'Bhopal, Madhya Pradesh, India',
+                lat: 23.2599,
+                lon: 77.4126,
+                provider: 'demo',
+              })
+              setDestinationCoords({
+                label: 'Kanpur, Uttar Pradesh, India',
+                lat: 26.4499,
+                lon: 80.3319,
+                provider: 'demo',
+              })
+              setLoadWeight('38000')
+              setIntervalMiles(25)
+              setErrors({})
+              onLoadDemo({
+                departure_date: departureDate,
+                departure_time: departureTime,
+                departure_timezone: timezoneName,
+              })
+            }}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <FlaskConical className="h-3.5 w-3.5" />
+            <span>Load Demo (Bhopal &rarr; Kanpur)</span>
+          </button>
+        )}
       </div>
     </form>
   )

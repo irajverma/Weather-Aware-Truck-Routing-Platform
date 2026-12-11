@@ -40,6 +40,7 @@ def _build_hourly_timeline(
                 'wind_speed_mph': sample.wind_speed_mph,
                 'rain_in_hr': sample.rain_in_hr,
                 'snow_in_hr': sample.snow_in_hr,
+                'temperature_f': sample.temperature_f,
                 'weather_status': sample.weather_status,
                 'risk': risk_eval.to_dict(),
             }

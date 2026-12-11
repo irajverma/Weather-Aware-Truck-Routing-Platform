@@ -79,3 +79,14 @@ export async function analyzeRoutes(
     body: JSON.stringify(payload),
   })
 }
+
+export async function loadDemoRoutes(params?: {
+  departure_date?: string
+  departure_time?: string
+  departure_timezone?: string
+}): Promise<AnalyzeRoutesResponse> {
+  return requestJson<AnalyzeRoutesResponse>('/api/routes/demo/', {
+    method: 'POST',
+    body: JSON.stringify(params ?? {}),
+  })
+}

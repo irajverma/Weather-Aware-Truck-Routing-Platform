@@ -127,13 +127,25 @@ def fetch_openweather_for_coordinates(
         except (requests.RequestException, ValueError) as exc:
             err_resp = getattr(exc, 'response', None) or resp
             upstream_status = getattr(err_resp, 'status_code', None)
+            raw_text = getattr(err_resp, 'text', '')
+            body_snippet = (
+                raw_text[:300].replace('\n', ' ').replace(api_key, '[REDACTED]')
+                if isinstance(raw_text, str)
+                else ''
+            )
             logger.error(
-                'OpenWeather request failed | exc_type=%s | upstream_status=%s | coord=%s,%s',
+                'OpenWeather request failed | exc_type=%s | upstream_status=%s | coord=%s,%s | body=%s',
                 type(exc).__name__,
                 upstream_status,
                 f'{lat:.2f}',
                 f'{lon:.2f}',
+                body_snippet,
             )
+            if upstream_status in (401, 403):
+                raise ServiceUnavailableError(
+                    provider='openweather',
+                    message='Fallback weather provider rejected the API key or One Call 3.0 subscription.',
+                ) from exc
             if upstream_status == 429:
                 raise ServiceUnavailableError(
                     provider='openweather',

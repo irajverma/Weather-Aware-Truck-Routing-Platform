@@ -37,6 +37,7 @@ export interface WeatherMetrics {
   wind_speed_mph: number | null
   rain_in_hr: number | null
   snow_in_hr: number | null
+  temperature_f?: number | null
   weather_status: 'complete' | 'partial' | 'unavailable'
   missing_fields: string[]
   forecast_time: string | null
@@ -71,6 +72,7 @@ export interface Checkpoint {
     wind_speed_mph: number | null
     rain_in_hr: number | null
     snow_in_hr: number | null
+    temperature_f?: number | null
     weather_status: 'complete' | 'partial' | 'unavailable'
     risk: RiskBreakdown
   }>
@@ -125,6 +127,8 @@ export interface AnalyzeRoutesRequest {
 }
 
 export interface AnalyzeRoutesResponse {
+  is_demo?: boolean
+  demo_banner?: string
   request: {
     origin: GeocodeResult
     destination: GeocodeResult

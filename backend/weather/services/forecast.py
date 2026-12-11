@@ -46,6 +46,7 @@ class WeatherSample:
     missing_fields: list[str]
     forecast_time: Optional[str]
     data_source: str = 'open-meteo'
+    temperature_f: Optional[float] = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -252,4 +253,5 @@ def match_weather_at_time(
         missing_fields=missing_fields,
         forecast_time=rounded.isoformat(),
         data_source=series.provider,
+        temperature_f=point.temperature_f,
     )

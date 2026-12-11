@@ -336,4 +336,41 @@ describe('DashboardPage workflow and interactions', () => {
       screen.getByText(/All available route alternatives contain No-Travel/i),
     ).toBeInTheDocument()
   })
+
+  it('loads deterministic Bhopal -> Kanpur demo mode only on explicit click and updates with slider', async () => {
+    const user = userEvent.setup()
+    const analyzeSpy = vi.spyOn(api, 'analyzeRoutes')
+    const demoSpy = vi.spyOn(api, 'loadDemoRoutes').mockResolvedValue({
+      ...SAMPLE_RESPONSE,
+      is_demo: true,
+      demo_banner: 'DEMO DATA — SIMULATED WEATHER',
+      request: {
+        origin: { label: 'Bhopal, Madhya Pradesh, India', lat: 23.2599, lon: 77.4126, provider: 'demo' },
+        destination: { label: 'Kanpur, Uttar Pradesh, India', lat: 26.4499, lon: 80.3319, provider: 'demo' },
+        departure_iso: '2026-12-12T12:00:00+00:00',
+        load_weight_lbs: 38000,
+        sampling_interval_miles: 25,
+      },
+    })
+
+    render(<DashboardPage />)
+    await user.click(screen.getByRole('button', { name: /load demo/i }))
+
+    expect(demoSpy).toHaveBeenCalledTimes(1)
+    expect(analyzeSpy).not.toHaveBeenCalled()
+    expect(await screen.findByText('DEMO DATA — SIMULATED WEATHER')).toBeInTheDocument()
+    expect(screen.getByLabelText('Origin')).toHaveValue('Bhopal, Madhya Pradesh, India')
+    expect(screen.getByLabelText('Destination')).toHaveValue('Kanpur, Uttar Pradesh, India')
+
+    // Slider & heatmap controls update cleanly in demo mode
+    fireEvent.change(screen.getByLabelText('Forecast hour offset (0 to 48 hours)'), {
+      target: { value: '3' },
+    })
+    await waitFor(() => {
+      expect(screen.getByText('31.4 mph')).toBeInTheDocument()
+    })
+    await user.click(screen.getByRole('button', { name: 'Wind' }))
+    await user.click(screen.getByRole('button', { name: 'Rain' }))
+    await user.click(screen.getByRole('button', { name: 'Snow' }))
+  })
 })

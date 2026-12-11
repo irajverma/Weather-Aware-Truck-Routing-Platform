@@ -116,6 +116,7 @@ export function getCheckpointStateAtOffset(
       wind_speed_mph: slot.wind_speed_mph,
       rain_in_hr: slot.rain_in_hr,
       snow_in_hr: slot.snow_in_hr,
+      temperature_f: slot.temperature_f ?? checkpoint.weather.temperature_f ?? null,
       weather_status: slot.weather_status,
       missing_fields: [],
       forecast_time: slot.timestamp,

@@ -75,6 +75,7 @@ export function CheckpointListPanel({
               <th className="px-3 py-2">Wind</th>
               <th className="px-3 py-2">Rain</th>
               <th className="px-3 py-2">Snow</th>
+              <th className="px-3 py-2">Temp</th>
               <th className="px-3 py-2">Final Risk</th>
               <th className="px-3 py-2">Load Rule</th>
             </tr>
@@ -117,6 +118,11 @@ export function CheckpointListPanel({
                       ? `${state.weather.snow_in_hr.toFixed(2)} in/h`
                       : 'N/A'}
                   </td>
+                  <td className="px-3 py-2 text-slate-800">
+                    {state.weather.temperature_f !== null && state.weather.temperature_f !== undefined
+                      ? `${state.weather.temperature_f.toFixed(1)} °F`
+                      : '—'}
+                  </td>
                   <td className="px-3 py-2">
                     <span
                       className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${meta.bgClass} ${meta.textClass}`}
@@ -143,7 +149,7 @@ export function CheckpointListPanel({
             })}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
+                <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
                   No checkpoints match the selected risk filter.
                 </td>
               </tr>

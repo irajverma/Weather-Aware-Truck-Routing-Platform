@@ -27,6 +27,7 @@ class HourlyWeatherPoint:
     wind_speed_mph: Optional[float]
     rain_in_hr: Optional[float]
     snow_in_hr: Optional[float]
+    temperature_f: Optional[float] = None
 
 
 @dataclass

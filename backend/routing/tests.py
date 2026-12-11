@@ -281,3 +281,38 @@ class RoutingProviderAndApiTests(TestCase):
         self.assertTrue(body['routes'][0]['is_recommended'])
         self.assertEqual(body['routes'][1]['recommendation_status'], 'not_suitable_no_travel')
         self.assertIn('hourly_timeline', body['routes'][0]['checkpoints'][0])
+
+    @patch('routing.services.demo.fetch_alternative_routes')
+    def test_demo_endpoint_returns_deterministic_bhopal_kanpur_routes(self, mock_osrm_routes):
+        from common.exceptions import ServiceUnavailableError
+
+        mock_osrm_routes.side_effect = ServiceUnavailableError('osrm', 'Offline')
+
+        payload = {
+            'departure_date': '2026-12-12',
+            'departure_time': '08:00',
+            'departure_timezone': 'Asia/Kolkata',
+        }
+        resp1 = self.client.post('/api/routes/demo/', payload, format='json')
+        resp2 = self.client.post('/api/routes/demo/', payload, format='json')
+
+        self.assertEqual(resp1.status_code, 200)
+        data = resp1.json()
+        self.assertEqual(data, resp2.json())  # deterministic
+        self.assertTrue(data['is_demo'])
+        self.assertEqual(data['demo_banner'], 'DEMO DATA — SIMULATED WEATHER')
+        self.assertIn('Bhopal', data['request']['origin']['label'])
+        self.assertIn('Kanpur', data['request']['destination']['label'])
+        self.assertEqual(data['request']['load_weight_lbs'], 38000.0)
+        self.assertEqual(data['request']['sampling_interval_miles'], 25)
+        self.assertEqual(len(data['routes']), 3)
+        self.assertIsNotNone(data['overall_recommendation']['recommended_route_id'])
+
+        first_cp = data['routes'][0]['checkpoints'][0]
+        self.assertEqual(first_cp['weather']['data_source'], 'demo-simulated')
+        self.assertIsNotNone(first_cp['weather']['temperature_f'])
+        self.assertEqual(len(first_cp['hourly_timeline']), 49)
+
+        # Ensure meaningful risk variation exists across routes/checkpoints
+        max_risks = {rt['max_risk_level'] for rt in data['routes']}
+        self.assertGreater(len(max_risks), 1)

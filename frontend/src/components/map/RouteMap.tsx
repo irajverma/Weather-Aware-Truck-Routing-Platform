@@ -93,6 +93,10 @@ function buildPopupHtml(
     state.weather.rain_in_hr !== null ? `${state.weather.rain_in_hr.toFixed(2)} in/hr` : 'Unavailable'
   const snowStr =
     state.weather.snow_in_hr !== null ? `${state.weather.snow_in_hr.toFixed(2)} in/hr` : 'Unavailable'
+  const tempHtml =
+    state.weather.temperature_f !== null && state.weather.temperature_f !== undefined
+      ? `<span>Temp:</span><strong>${escapeHtml(state.weather.temperature_f.toFixed(1))} &deg;F</strong>`
+      : ''
   const loadHtml = state.risk.load_adjustment_applied
     ? `<div style="margin-top:6px;padding:4px 6px;border-radius:4px;background:#fef2f2;color:#991b1b;font-size:11px;"><strong>Load Rule:</strong> ${escapeHtml(state.risk.load_adjustment_reason ?? '')}</div>`
     : ''
@@ -112,6 +116,7 @@ function buildPopupHtml(
         <span>Wind (${escapeHtml(RISK_META[state.risk.wind_risk].label)}):</span><strong>${escapeHtml(windStr)}</strong>
         <span>Rain (${escapeHtml(RISK_META[state.risk.rain_risk].label)}):</span><strong>${escapeHtml(rainStr)}</strong>
         <span>Snow (${escapeHtml(RISK_META[state.risk.snow_risk].label)}):</span><strong>${escapeHtml(snowStr)}</strong>
+        ${tempHtml}
       </div>
       ${loadHtml}
     </div>
