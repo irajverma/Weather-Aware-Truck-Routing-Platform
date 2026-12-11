@@ -12,11 +12,18 @@ logger = logging.getLogger(__name__)
 class ServiceUnavailableError(Exception):
     """Raised when an upstream routing, geocoding, or weather provider fails."""
 
-    def __init__(self, provider: str, message: str, status_code: int = status.HTTP_502_BAD_GATEWAY):
+    def __init__(
+        self,
+        provider: str,
+        message: str,
+        status_code: int = status.HTTP_502_BAD_GATEWAY,
+        code: str = 'upstream_service_error',
+    ):
         super().__init__(message)
         self.provider = provider
         self.message = message
         self.status_code = status_code
+        self.code = code
 
 
 class UpstreamNotFoundError(Exception):
@@ -44,7 +51,7 @@ def custom_exception_handler(exc, context):
         return Response(
             {
                 'error': {
-                    'code': 'upstream_service_error',
+                    'code': exc.code,
                     'provider': exc.provider,
                     'message': exc.message,
                 }

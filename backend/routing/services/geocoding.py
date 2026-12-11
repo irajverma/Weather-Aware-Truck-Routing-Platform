@@ -2,13 +2,17 @@
 
 from dataclasses import asdict, dataclass
 import hashlib
+import logging
 from typing import Optional
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import DatabaseError
 import requests
 
 from common.exceptions import ServiceUnavailableError, UpstreamNotFoundError
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -110,7 +114,11 @@ def geocode_search(query: str, limit: int = 5) -> list[GeocodeSuggestion]:
         return []
 
     key = _cache_key('geocode', f'{cleaned}:{limit}')
-    cached = cache.get(key)
+    try:
+        cached = cache.get(key)
+    except (DatabaseError, Exception) as exc:
+        logger.warning('Geocode cache read failed (%s): %s', type(exc).__name__, exc)
+        cached = None
     if cached is not None:
         return [GeocodeSuggestion(**item) for item in cached]
 
@@ -136,11 +144,14 @@ def geocode_search(query: str, limit: int = 5) -> list[GeocodeSuggestion]:
             ) from exc
 
     if results:
-        cache.set(
-            key,
-            [item.to_dict() for item in results],
-            timeout=settings.GEOCODE_CACHE_TTL_SECONDS,
-        )
+        try:
+            cache.set(
+                key,
+                [item.to_dict() for item in results],
+                timeout=settings.GEOCODE_CACHE_TTL_SECONDS,
+            )
+        except (DatabaseError, Exception) as exc:
+            logger.warning('Geocode cache write failed (%s): %s', type(exc).__name__, exc)
     return results
 
 

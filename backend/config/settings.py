@@ -100,12 +100,20 @@ else:
         }
     }
 
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'weather-truck-routing-cache',
+if _IS_TEST_OR_COLLECTSTATIC:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'weather-truck-routing-cache',
+        }
     }
-}
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+            'LOCATION': 'weather_cache_table',
+        }
+    }
 
 _DEFAULT_DEV_ORIGINS = [
     'http://localhost:5173',
@@ -158,7 +166,7 @@ NOMINATIM_BASE_URL = os.getenv('NOMINATIM_BASE_URL', 'https://nominatim.openstre
 OPEN_METEO_BASE_URL = os.getenv('OPEN_METEO_BASE_URL', 'https://api.open-meteo.com/v1').rstrip('/')
 EXTERNAL_API_TIMEOUT_SECONDS = float(os.getenv('EXTERNAL_API_TIMEOUT_SECONDS', '15'))
 GEOCODING_USER_AGENT = os.getenv('GEOCODING_USER_AGENT', 'WeatherAwareTruckRouting/1.0')
-WEATHER_CACHE_TTL_SECONDS = int(os.getenv('WEATHER_CACHE_TTL_SECONDS', '1800'))
+WEATHER_CACHE_TTL_SECONDS = int(os.getenv('WEATHER_CACHE_TTL_SECONDS', '3600'))
 GEOCODE_CACHE_TTL_SECONDS = int(os.getenv('GEOCODE_CACHE_TTL_SECONDS', '86400'))
 
 LOGGING = {

@@ -1,16 +1,21 @@
 """Unit and API tests for weather unit conversions, caching, horizon, and batching."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from django.core.cache import cache
+from django.db import OperationalError
 from django.test import TestCase
 import requests
 from rest_framework.test import APIClient
 
 from common.exceptions import ServiceUnavailableError
-
-from weather.services.forecast import get_forecasts_for_coordinates, match_weather_at_time
+from risk.classification import evaluate_checkpoint_risk
+from weather.services.forecast import (
+    compute_required_forecast_days,
+    get_forecasts_for_coordinates,
+    match_weather_at_time,
+)
 from weather.services.weather_provider import (
     convert_precip_to_in_hr,
     convert_wind_to_mph,
@@ -50,8 +55,9 @@ class WeatherConversionAndForecastTests(TestCase):
         self.assertIsNone(convert_precip_to_in_hr(None, 'mm'))
 
     @patch('weather.services.weather_provider.requests.get')
-    def test_batching_and_caching_reduce_upstream_calls(self, mock_get):
-        coords = [(41.0 + i * 0.05, -88.0) for i in range(45)]  # 45 coords -> 2 chunks (40 + 5)
+    def test_batching_deduplication_and_caching_reduce_upstream_calls(self, mock_get):
+        # 45 coords spaced 0.2 deg apart -> 45 unique 0.1-deg grid cells -> 2 batches (40 + 5)
+        coords = [(41.0 + i * 0.2, -88.0) for i in range(45)]
 
         def side_effect(url, params=None, headers=None, timeout=None):
             lats = [float(x) for x in params['latitude'].split(',')]
@@ -69,10 +75,37 @@ class WeatherConversionAndForecastTests(TestCase):
         self.assertEqual(mock_get.call_count, 2)
         self.assertEqual(len(first), 45)
 
-        # Second call with same coordinates must hit Django cache completely
+        # Second call with same coordinates must hit cache completely
         second = get_forecasts_for_coordinates(coords)
         self.assertEqual(mock_get.call_count, 2)
         self.assertEqual(len(second), 45)
+
+    @patch('weather.services.weather_provider.requests.get')
+    def test_coordinate_snapping_deduplicates_dense_and_parallel_points(self, mock_get):
+        # 4 points within the same 0.1-deg cell (41.80-41.84, -87.60-87.64) collapse to 1 lookup
+        dense_coords = [
+            (41.81, -87.61),
+            (41.82, -87.62),
+            (41.83, -87.63),
+            (41.84, -87.64),
+        ]
+        resp = Mock()
+        resp.raise_for_status = Mock()
+        resp.json.return_value = _mock_open_meteo_item(41.8, -87.6)
+        mock_get.return_value = resp
+
+        forecasts = get_forecasts_for_coordinates(dense_coords)
+        self.assertEqual(mock_get.call_count, 1)
+        self.assertEqual(len(forecasts), 1)
+
+    def test_dynamic_forecast_days_minimizes_horizon_for_near_term_trips(self):
+        now = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
+        # +48h from 10:00Z -> Dec 13 10:00Z -> 3 forecast days instead of 7
+        self.assertEqual(compute_required_forecast_days(now + timedelta(hours=48), now_utc=now), 3)
+        # +120h -> 6 forecast days
+        self.assertEqual(compute_required_forecast_days(now + timedelta(hours=120), now_utc=now), 6)
+        # +200h -> capped at 7
+        self.assertEqual(compute_required_forecast_days(now + timedelta(hours=200), now_utc=now), 7)
 
     @patch('weather.services.weather_provider.requests.get')
     def test_missing_snowfall_is_not_assumed_zero_and_horizon_respected(self, mock_get):
@@ -134,11 +167,58 @@ class WeatherConversionAndForecastTests(TestCase):
                 fetch_open_meteo_batch([(41.88, -87.63)])
 
         self.assertEqual(ctx.exception.provider, 'open-meteo')
-        self.assertEqual(ctx.exception.message, 'Weather forecast provider is currently unavailable.')
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertEqual(ctx.exception.code, 'rate_limit_exceeded')
+        self.assertIn('rate limit', ctx.exception.message.lower())
+        self.assertEqual(mock_get.call_count, 1)
         log_line = '\n'.join(cm.output)
         self.assertIn('exc_type=HTTPError', log_line)
         self.assertIn('upstream_status=429', log_line)
         self.assertIn('Minutely API request limit exceeded.', log_line)
+
+    @patch('weather.services.weather_provider.requests.get')
+    def test_open_meteo_daily_quota_429_returns_429_without_retrying(self, mock_get):
+        err_resp = Mock()
+        err_resp.status_code = 429
+        err_resp.text = '{"error":true,"reason":"Daily API request limit exceeded. Please try again tomorrow."}'
+        err_resp.raise_for_status.side_effect = requests.HTTPError(
+            '429 Client Error: Too Many Requests', response=err_resp
+        )
+        mock_get.return_value = err_resp
+
+        api_resp = self.client.get('/api/weather/forecast/', {'lat': '41.88', 'lon': '-87.63'})
+        self.assertEqual(mock_get.call_count, 1)
+        self.assertEqual(api_resp.status_code, 429)
+        self.assertEqual(api_resp.json()['error']['code'], 'rate_limit_exceeded')
+        self.assertIn('daily api quota', api_resp.json()['error']['message'].lower())
+
+    @patch('weather.services.weather_provider.requests.get')
+    def test_missing_weather_never_treated_as_low_risk(self, mock_get):
+        resp = Mock()
+        resp.raise_for_status = Mock()
+        resp.json.return_value = _mock_open_meteo_item(41.88, -87.63, include_null_snow=True)
+        mock_get.return_value = resp
+
+        series = fetch_open_meteo_batch([(41.88, -87.63)])[0]
+        oob_sample = match_weather_at_time(
+            series, datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        )
+        risk_eval = evaluate_checkpoint_risk(oob_sample, load_weight_lbs=20000.0)
+        self.assertEqual(risk_eval.final_risk, 'unavailable')
+        self.assertNotEqual(risk_eval.final_risk, 'low')
+
+    @patch('weather.services.forecast.cache.set', side_effect=OperationalError('no such table: weather_cache_table'))
+    @patch('weather.services.forecast.cache.get', side_effect=OperationalError('no such table: weather_cache_table'))
+    @patch('weather.services.weather_provider.requests.get')
+    def test_cache_table_unavailable_falls_back_to_live_fetch(self, mock_get, _mock_cache_get, _mock_cache_set):
+        resp = Mock()
+        resp.raise_for_status = Mock()
+        resp.json.return_value = _mock_open_meteo_item(41.8, -87.6)
+        mock_get.return_value = resp
+
+        forecasts = get_forecasts_for_coordinates([(41.84, -87.62)])
+        self.assertEqual(mock_get.call_count, 1)
+        self.assertIn((41.8, -87.6), forecasts)
 
     @patch('weather.services.weather_provider.requests.get')
     def test_weather_endpoint_logs_and_preserves_502_error_format_on_timeout(self, mock_get):

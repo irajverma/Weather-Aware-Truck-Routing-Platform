@@ -163,6 +163,19 @@ def fetch_open_meteo_batch(
                 str(exc),
                 body_snippet,
             )
+            if upstream_status == 429:
+                is_daily_limit = 'daily' in body_snippet.lower()
+                user_msg = (
+                    'Weather provider daily API quota has been reached. Please try again later.'
+                    if is_daily_limit
+                    else 'Weather provider rate limit reached. Please wait a moment and try again.'
+                )
+                raise ServiceUnavailableError(
+                    provider='open-meteo',
+                    message=user_msg,
+                    status_code=429,
+                    code='rate_limit_exceeded',
+                ) from exc
             raise ServiceUnavailableError(
                 provider='open-meteo',
                 message='Weather forecast provider is currently unavailable.',

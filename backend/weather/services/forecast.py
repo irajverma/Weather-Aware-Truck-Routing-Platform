@@ -2,16 +2,37 @@
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
+import logging
+import math
 from typing import Optional
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import DatabaseError
 
+from common.constants import OPEN_METEO_FORECAST_DAYS
 from weather.services.weather_provider import (
     CoordinateForecastSeries,
     HourlyWeatherPoint,
     fetch_open_meteo_batch,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _safe_cache_get(key: str):
+    try:
+        return cache.get(key)
+    except (DatabaseError, Exception) as exc:
+        logger.warning('Weather cache read failed (%s): %s', type(exc).__name__, exc)
+        return None
+
+
+def _safe_cache_set(key: str, value: dict, timeout: int) -> None:
+    try:
+        cache.set(key, value, timeout=timeout)
+    except (DatabaseError, Exception) as exc:
+        logger.warning('Weather cache write failed (%s): %s', type(exc).__name__, exc)
 
 
 @dataclass
@@ -29,8 +50,22 @@ class WeatherSample:
 
 
 def coord_cache_key(lat: float, lon: float) -> tuple[float, float]:
-    """Snap coordinates to ~0.02 deg (~1.4 mi) grid for shared route/cache lookup."""
-    return (round(lat, 2), round(lon, 2))
+    """Snap coordinates to 0.1 deg (~6.9 mi) grid matching NWP weather model resolution."""
+    return (round(lat, 1), round(lon, 1))
+
+
+def compute_required_forecast_days(
+    target_end_dt: Optional[datetime],
+    now_utc: Optional[datetime] = None,
+) -> int:
+    """Request the minimal Open-Meteo forecast_days (3 to 7) covering target_end_dt."""
+    if target_end_dt is None:
+        return 3
+    ref_now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    day_start = ref_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    target_utc = target_end_dt.astimezone(timezone.utc)
+    days_needed = math.ceil((target_utc - day_start).total_seconds() / 86400.0)
+    return max(3, min(OPEN_METEO_FORECAST_DAYS, days_needed))
 
 
 def _serialize_series(series: CoordinateForecastSeries) -> dict:
@@ -77,26 +112,32 @@ def _deserialize_series(data: dict) -> CoordinateForecastSeries:
 
 def get_forecasts_for_coordinates(
     coordinates: list[tuple[float, float]],
+    target_end_dt: Optional[datetime] = None,
 ) -> dict[tuple[float, float], CoordinateForecastSeries]:
-    """Retrieve cached or freshly batched Open-Meteo forecasts keyed by UTC date + snapped (lat, lon)."""
+    """Retrieve cached or freshly batched Open-Meteo forecasts keyed by UTC date, horizon, and 0.1 deg grid."""
     snapped_unique = list(dict.fromkeys(coord_cache_key(lat, lon) for lat, lon in coordinates))
     utc_date = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    forecast_days = compute_required_forecast_days(target_end_dt)
     result: dict[tuple[float, float], CoordinateForecastSeries] = {}
     missing_coords: list[tuple[float, float]] = []
 
     for key_coord in snapped_unique:
-        c_key = f'weather:openmeteo:{utc_date}:{key_coord[0]:.2f}:{key_coord[1]:.2f}'
-        cached = cache.get(c_key)
+        cached = None
+        for d in range(forecast_days, OPEN_METEO_FORECAST_DAYS + 1):
+            c_key = f'weather:openmeteo:{utc_date}:d{d}:{key_coord[0]:.1f}:{key_coord[1]:.1f}'
+            cached = _safe_cache_get(c_key)
+            if cached is not None:
+                break
         if cached is not None:
             result[key_coord] = _deserialize_series(cached)
         else:
             missing_coords.append(key_coord)
 
     if missing_coords:
-        fetched = fetch_open_meteo_batch(missing_coords)
+        fetched = fetch_open_meteo_batch(missing_coords, forecast_days=forecast_days)
         for key_coord, series in zip(missing_coords, fetched):
-            c_key = f'weather:openmeteo:{utc_date}:{key_coord[0]:.2f}:{key_coord[1]:.2f}'
-            cache.set(c_key, _serialize_series(series), timeout=settings.WEATHER_CACHE_TTL_SECONDS)
+            c_key = f'weather:openmeteo:{utc_date}:d{forecast_days}:{key_coord[0]:.1f}:{key_coord[1]:.1f}'
+            _safe_cache_set(c_key, _serialize_series(series), timeout=settings.WEATHER_CACHE_TTL_SECONDS)
             result[key_coord] = series
 
     return result

@@ -1,6 +1,6 @@
 """Routing API views (geocoding autocomplete and complete route weather risk analysis)."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from rest_framework import status
 from rest_framework.response import Response
@@ -89,7 +89,19 @@ class RouteAnalyzeView(APIView):
             for cp in checkpoints:
                 all_coords.append((cp.lat, cp.lon))
 
-        forecasts_by_coord = get_forecasts_for_coordinates(all_coords)
+        slider_end_dt = departure_dt + timedelta(hours=MAX_FORECAST_SLIDER_HOURS)
+        max_eta_dt = max(
+            (
+                datetime.fromisoformat(cp.eta_iso).astimezone(timezone.utc)
+                for _, cps, _ in route_checkpoints
+                for cp in cps
+            ),
+            default=slider_end_dt,
+        )
+        forecasts_by_coord = get_forecasts_for_coordinates(
+            all_coords,
+            target_end_dt=max(slider_end_dt, max_eta_dt),
+        )
 
         horizon_ends = [
             s.horizon_end for s in forecasts_by_coord.values() if s.horizon_end is not None
