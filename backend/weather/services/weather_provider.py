@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 from typing import Optional
 
 from django.conf import settings
@@ -14,6 +15,8 @@ from common.constants import (
     OPEN_METEO_FORECAST_DAYS,
 )
 from common.exceptions import ServiceUnavailableError
+
+logger = logging.getLogger(__name__)
 
 MAX_COORDS_PER_BATCH = 40
 
@@ -125,6 +128,7 @@ def fetch_open_meteo_batch(
         lat_param = ','.join(f'{lat:.4f}' for lat, _ in chunk)
         lon_param = ','.join(f'{lon:.4f}' for _, lon in chunk)
 
+        resp = None
         try:
             resp = requests.get(
                 f'{settings.OPEN_METEO_BASE_URL}/forecast',
@@ -143,6 +147,22 @@ def fetch_open_meteo_batch(
             resp.raise_for_status()
             payload = resp.json()
         except (requests.RequestException, ValueError) as exc:
+            err_resp = getattr(exc, 'response', None) or resp
+            upstream_status = getattr(err_resp, 'status_code', None)
+            raw_text = getattr(err_resp, 'text', '')
+            body_snippet = raw_text[:300].replace('\n', ' ') if isinstance(raw_text, str) else ''
+            logger.error(
+                'Open-Meteo request failed | exc_type=%s | upstream_status=%s | batch_size=%s | '
+                'total_coords=%s | forecast_days=%s | sample_coord=%s | message=%s | body=%s',
+                type(exc).__name__,
+                upstream_status,
+                len(chunk),
+                len(coordinates),
+                forecast_days,
+                f'{chunk[0][0]:.2f},{chunk[0][1]:.2f}',
+                str(exc),
+                body_snippet,
+            )
             raise ServiceUnavailableError(
                 provider='open-meteo',
                 message='Weather forecast provider is currently unavailable.',
@@ -150,6 +170,12 @@ def fetch_open_meteo_batch(
 
         items = payload if isinstance(payload, list) else [payload]
         if len(items) != len(chunk):
+            logger.error(
+                'Open-Meteo batch length mismatch | expected=%s | actual=%s | sample_coord=%s',
+                len(chunk),
+                len(items),
+                f'{chunk[0][0]:.2f},{chunk[0][1]:.2f}',
+            )
             raise ServiceUnavailableError(
                 provider='open-meteo',
                 message='Unexpected batch response length from weather provider.',

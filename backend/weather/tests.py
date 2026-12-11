@@ -5,7 +5,10 @@ from unittest.mock import Mock, patch
 
 from django.core.cache import cache
 from django.test import TestCase
+import requests
 from rest_framework.test import APIClient
+
+from common.exceptions import ServiceUnavailableError
 
 from weather.services.forecast import get_forecasts_for_coordinates, match_weather_at_time
 from weather.services.weather_provider import (
@@ -116,3 +119,49 @@ class WeatherConversionAndForecastTests(TestCase):
         self.assertAlmostEqual(loc['weather']['wind_speed_mph'], 55.0, delta=0.1)
         self.assertAlmostEqual(loc['weather']['rain_in_hr'], 1.0, places=4)
         self.assertAlmostEqual(loc['weather']['snow_in_hr'], 2.0, places=4)
+
+    @patch('weather.services.weather_provider.requests.get')
+    def test_open_meteo_http_429_logs_details_and_returns_502_payload(self, mock_get):
+        err_resp = Mock()
+        err_resp.status_code = 429
+        err_resp.text = '{"error":true,"reason":"Minutely API request limit exceeded."}'
+        http_err = requests.HTTPError('429 Client Error: Too Many Requests', response=err_resp)
+        err_resp.raise_for_status.side_effect = http_err
+        mock_get.return_value = err_resp
+
+        with self.assertLogs('weather.services.weather_provider', level='ERROR') as cm:
+            with self.assertRaises(ServiceUnavailableError) as ctx:
+                fetch_open_meteo_batch([(41.88, -87.63)])
+
+        self.assertEqual(ctx.exception.provider, 'open-meteo')
+        self.assertEqual(ctx.exception.message, 'Weather forecast provider is currently unavailable.')
+        log_line = '\n'.join(cm.output)
+        self.assertIn('exc_type=HTTPError', log_line)
+        self.assertIn('upstream_status=429', log_line)
+        self.assertIn('Minutely API request limit exceeded.', log_line)
+
+    @patch('weather.services.weather_provider.requests.get')
+    def test_weather_endpoint_logs_and_preserves_502_error_format_on_timeout(self, mock_get):
+        mock_get.side_effect = requests.Timeout('Read timed out')
+
+        with self.assertLogs('common.exceptions', level='WARNING') as cm:
+            api_resp = self.client.get(
+                '/api/weather/forecast/',
+                {'lat': '41.88', 'lon': '-87.63'},
+            )
+
+        self.assertEqual(api_resp.status_code, 502)
+        self.assertEqual(
+            api_resp.json(),
+            {
+                'error': {
+                    'code': 'upstream_service_error',
+                    'provider': 'open-meteo',
+                    'message': 'Weather forecast provider is currently unavailable.',
+                }
+            },
+        )
+        log_line = '\n'.join(cm.output)
+        self.assertIn('provider=open-meteo', log_line)
+        self.assertIn('status=502', log_line)
+        self.assertIn('path=/api/weather/forecast/', log_line)

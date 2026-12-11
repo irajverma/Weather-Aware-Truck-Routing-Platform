@@ -160,3 +160,26 @@ EXTERNAL_API_TIMEOUT_SECONDS = float(os.getenv('EXTERNAL_API_TIMEOUT_SECONDS', '
 GEOCODING_USER_AGENT = os.getenv('GEOCODING_USER_AGENT', 'WeatherAwareTruckRouting/1.0')
 WEATHER_CACHE_TTL_SECONDS = int(os.getenv('WEATHER_CACHE_TTL_SECONDS', '1800'))
 GEOCODE_CACHE_TTL_SECONDS = int(os.getenv('GEOCODE_CACHE_TTL_SECONDS', '86400'))
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'structured': {
+            'format': '%(asctime)s %(levelname)s [%(name)s] %(message)s',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'structured',
+        },
+    },
+    'loggers': {
+        'common': {'handlers': ['console'], 'level': 'INFO', 'propagate': False},
+        'routing': {'handlers': ['console'], 'level': 'INFO', 'propagate': False},
+        'weather': {'handlers': ['console'], 'level': 'INFO', 'propagate': False},
+        'risk': {'handlers': ['console'], 'level': 'INFO', 'propagate': False},
+        'django.request': {'handlers': ['console'], 'level': 'WARNING', 'propagate': False},
+    },
+}
